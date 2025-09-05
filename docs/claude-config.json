@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "email-sender": {
+      "transport": {
+        "type": "sse",
+        "url": "https://your-deployed-server.railway.app/sse?api_token=your-api-token-here"
+      }
+    }
+  }
+}
