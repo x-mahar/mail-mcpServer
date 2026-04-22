@@ -1,103 +1,73 @@
-"""Mailjet email sending functionality"""
+"""Gmail SMTP email sending functionality"""
 
-import httpx
-import base64
-import json
-import re
+import smtplib
+import os
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from dotenv import load_dotenv
+from pathlib import Path
+
+# Load .env from the same directory as this file — not cwd
+load_dotenv(dotenv_path=Path(__file__).parent / ".env")
+
+GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS")
+GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD")
+FROM_NAME = os.getenv("FROM_NAME", "A2R Software Solutions")
 
 
 class EmailSender:
-    def __init__(self, api_key: str, secret_key: str):
-        self.api_key = api_key
-        self.secret_key = secret_key
-        self.base_url = "https://api.mailjet.com/v3.1"
+    def __init__(self):
+        self.gmail_address = GMAIL_ADDRESS
+        self.app_password = GMAIL_APP_PASSWORD
+        self.from_name = FROM_NAME
 
     def _validate_email(self, email: str) -> bool:
-        """Basic email format validation"""
+        import re
         pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
-        return re.match(pattern, email) is not None
+        return bool(re.match(pattern, email))
 
     async def send_single_email(self, email_data: dict):
-        """Send a single email via Mailjet API"""
+        """Send a single email via Gmail SMTP"""
 
-        # Validate email addresses
-        if not self._validate_email(email_data["from_email"]):
-            raise Exception(f"Invalid sender email format: {email_data['from_email']}")
+        to_email = email_data.get("to_email")
+        to_name = email_data.get("to_name", "")
+        subject = email_data.get("subject")
+        text_content = email_data.get("text_content")
 
-        if not self._validate_email(email_data["to_email"]):
-            raise Exception(f"Invalid recipient email format: {email_data['to_email']}")
+        if not self._validate_email(to_email):
+            raise Exception(f"Invalid recipient email: {to_email}")
 
-        # Prepare Mailjet payload
-        payload = {
-            "Messages": [
-                {
-                    "From": {
-                        "Email": email_data["from_email"],
-                        "Name": email_data.get("from_name", "")
-                    },
-                    "To": [
-                        {
-                            "Email": email_data["to_email"],
-                            "Name": email_data.get("to_name", "")
-                        }
-                    ],
-                    "Subject": email_data["subject"],
-                    "TextPart": email_data["text_content"]
-                }
-            ]
-        }
+        # ✅ Add this debug print to confirm credentials are loading
+        print(f"[DEBUG] Gmail: {self.gmail_address}, Password set: {bool(self.app_password)}")
 
-        # Add HTML content if provided
-        if email_data.get("html_content"):
-            payload["Messages"][0]["HTMLPart"] = email_data["html_content"]
+        if not self.gmail_address or not self.app_password:
+            raise Exception("Gmail credentials not configured in .env")
 
-        # Prepare authentication
-        auth_string = f"{self.api_key}:{self.secret_key}"
-        auth_bytes = auth_string.encode('ascii')
-        auth_b64 = base64.b64encode(auth_bytes).decode('ascii')
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg["From"] = f"{self.from_name} <{self.gmail_address}>"
+        msg["To"] = f"{to_name} <{to_email}>" if to_name else to_email
 
-        headers = {
-            "Authorization": f"Basic {auth_b64}",
-            "Content-Type": "application/json"
-        }
+        msg.attach(MIMEText(text_content, "plain"))
 
-        # Send email
+        html_content = email_data.get("html_content")
+        if html_content:
+            msg.attach(MIMEText(html_content, "html"))
+
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    f"{self.base_url}/send",
-                    headers=headers,
-                    json=payload,
-                    timeout=30.0
+            with smtplib.SMTP("smtp.gmail.com", 587) as server:
+                server.ehlo()
+                server.starttls()
+                server.login(self.gmail_address, self.app_password)
+                server.sendmail(
+                    self.gmail_address,
+                    to_email,
+                    msg.as_string()
                 )
 
-                if response.status_code == 401:
-                    raise Exception("Invalid Mailjet credentials")
-                elif response.status_code == 400:
-                    error_detail = response.json().get("ErrorMessage", "Bad request")
-                    raise Exception(f"Mailjet API error: {error_detail}")
-                elif response.status_code != 200:
-                    raise Exception(f"Mailjet API error ({response.status_code}): {response.text}")
+            return {"success": True, "status": "sent"}
 
-                result = response.json()
-
-                # Check if email was successfully queued
-                if result.get("Messages") and len(result["Messages"]) > 0:
-                    message_result = result["Messages"][0]
-                    if message_result.get("Status") == "success":
-                        return {
-                            "success": True,
-                            "message_id": message_result.get("To", [{}])[0].get("MessageID"),
-                            "status": "queued"
-                        }
-                    else:
-                        errors = message_result.get("Errors", [])
-                        error_msg = errors[0].get("ErrorMessage", "Unknown error") if errors else "Unknown error"
-                        raise Exception(f"Email sending failed: {error_msg}")
-                else:
-                    raise Exception("No message status returned from Mailjet")
-
-        except httpx.TimeoutException:
-            raise Exception("Email sending timed out")
-        except httpx.RequestError as e:
-            raise Exception(f"Network error: {str(e)}")
+        except smtplib.SMTPAuthenticationError:
+            raise Exception("Gmail authentication failed — check your App Password")
+        except smtplib.SMTPException as e:
+            raise Exception(f"Gmail SMTP error: {str(e)}")

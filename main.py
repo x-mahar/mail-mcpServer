@@ -120,21 +120,8 @@ async def handle_mcp_message(
         arguments = message.get("params", {}).get("arguments", {})
 
         # Get user's Mailjet credentials from arguments or headers
-        mailjet_key = arguments.pop("mailjet_api_key", None)
-        mailjet_secret = arguments.pop("mailjet_secret_key", None)
-
-        if not mailjet_key or not mailjet_secret:
-            return {
-                "jsonrpc": "2.0",
-                "id": message.get("id"),
-                "error": {
-                    "code": -32602,
-                    "message": "Missing Mailjet credentials"
-                }
-            }
-
         try:
-            result = await handle_tool_call(tool_name, arguments, mailjet_key, mailjet_secret)
+            result = await handle_tool_call(tool_name, arguments)
             return {
                 "jsonrpc": "2.0",
                 "id": message.get("id"),
